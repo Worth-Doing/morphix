@@ -1,0 +1,357 @@
+import Foundation
+import SwiftUI
+import Combine
+import ConversionDomain
+import ConversionEngine
+import ConversionAdapters
+import FileInspectionEngine
+import URLImportEngine
+import JobQueueEngine
+import PersistenceStores
+import Utilities
+
+@MainActor
+public final class AppState: ObservableObject {
+    // MARK: - Sub-services
+    public let engine: ConversionEngine
+    public let inspector: FileInspector
+    public let urlImporter: URLImporter
+    public let queue: JobQueue
+    public let history: HistoryStore
+    public let presets: PresetStore
+    public let settingsStore: SettingsStore
+
+    // MARK: - UI state
+    @Published public var tab: AppTab = .home
+
+    // Composer
+    @Published public var currentSources: [SourceAsset] = []
+    @Published public var selectedTarget: FileFormat?
+    @Published public var options: ConversionOptions = .default
+    @Published public var destinationDirectory: URL = MorphixPaths.defaultDownloadsDirectory()
+
+    // URL input
+    @Published public var urlInput: String = ""
+    @Published public var urlState: URLImportState = .idle
+
+    // Data loaded from stores
+    @Published public var queueRecords: [JobRecord] = []
+    @Published public var historyItems: [HistoryItem] = []
+    @Published public var presetList: [Preset] = []
+    @Published public var settings: MorphixSettings = .default
+
+    // MARK: - Init
+
+    public init() {
+        let engine = ConversionEngine.defaultEngine()
+        self.engine = engine
+        self.inspector = FileInspector()
+        self.urlImporter = URLImporter()
+        self.history = HistoryStore()
+        self.presets = PresetStore()
+        self.settingsStore = SettingsStore()
+
+        let runner: JobRunner = { job, workspace, progress, log in
+            try await engine.run(job: job, workspace: workspace, progress: progress, log: log)
+        }
+        self.queue = JobQueue(maxConcurrent: 2, runner: runner)
+
+        Task { await self.bootstrap() }
+    }
+
+    private func bootstrap() async {
+        // Load persisted state
+        let loadedSettings = await settingsStore.snapshot()
+        let loadedHistory = await history.snapshot()
+        let loadedPresets = await presets.snapshot()
+
+        self.settings = loadedSettings
+        self.destinationDirectory = loadedSettings.defaultDestinationDirectory
+        self.options.pageSize = loadedSettings.defaultPageSize
+        self.options.stripMetadata = loadedSettings.stripMetadataByDefault
+        self.historyItems = loadedHistory
+        self.presetList = loadedPresets
+
+        // Subscribe to queue events
+        let stream = await queue.events()
+        Task { [weak self] in
+            for await event in stream {
+                await self?.handleQueueEvent(event)
+            }
+        }
+
+        // Initial snapshot of queue
+        let initial = await queue.snapshot()
+        self.queueRecords = initial
+    }
+
+    // MARK: - Queue event handling
+
+    private func handleQueueEvent(_ event: QueueEvent) async {
+        switch event {
+        case .enqueued(let record), .updated(let record):
+            if let idx = queueRecords.firstIndex(where: { $0.id == record.id }) {
+                queueRecords[idx] = record
+            } else {
+                queueRecords.insert(record, at: 0)
+            }
+            if record.isTerminal { await appendHistory(for: record) }
+        case .removed(let id):
+            queueRecords.removeAll { $0.id == id }
+        }
+    }
+
+    private func appendHistory(for record: JobRecord) async {
+        let job = record.job
+        let outputs: [URL]
+        let success: Bool
+        let errorMsg: String?
+        let duration: Double
+        let adapterID: String
+
+        switch record.state {
+        case .completed(let result):
+            outputs = result.outputs
+            success = true
+            errorMsg = nil
+            duration = result.durationSeconds
+            adapterID = result.adapterID
+        case .failed(let err):
+            outputs = []
+            success = false
+            errorMsg = err.message
+            duration = record.elapsed ?? 0
+            adapterID = "unknown"
+        case .cancelled:
+            outputs = []
+            success = false
+            errorMsg = "Cancelled."
+            duration = record.elapsed ?? 0
+            adapterID = "unknown"
+        default:
+            return
+        }
+
+        let item = HistoryItem(
+            sourceDisplayName: job.source.displayName,
+            sourceKindDescription: Self.describe(job.source.kind),
+            target: job.target,
+            outputs: outputs,
+            success: success,
+            errorMessage: errorMsg,
+            durationSeconds: duration,
+            presetID: job.presetID,
+            adapterID: adapterID
+        )
+        await history.append(item)
+        self.historyItems = await history.snapshot()
+    }
+
+    private static func describe(_ kind: SourceKind) -> String {
+        switch kind {
+        case .file(_, let fmt):              return fmt.displayName
+        case .webpage:                       return "Webpage"
+        case .remoteFile(_, let fmt?):       return "Remote \(fmt.displayName)"
+        case .remoteFile:                    return "Remote file"
+        }
+    }
+
+    // MARK: - File ingestion
+
+    public func addFiles(_ urls: [URL]) {
+        var added = false
+        for url in urls {
+            if let asset = inspector.makeSourceAsset(from: url) {
+                if !currentSources.contains(where: { $0.localURL == url }) {
+                    currentSources.append(asset)
+                    added = true
+                }
+            }
+        }
+        if added {
+            refreshSelectedTarget()
+            if tab == .home {} // stay on home; composer is inline
+        }
+    }
+
+    public func removeSource(id: String) {
+        currentSources.removeAll { $0.id == id }
+        refreshSelectedTarget()
+    }
+
+    public func clearSources() {
+        currentSources.removeAll()
+        selectedTarget = nil
+    }
+
+    // MARK: - URL ingestion
+
+    public func importURL() async {
+        let raw = urlInput
+        guard !raw.isEmpty else { return }
+
+        let tempDir: URL
+        do {
+            tempDir = try MorphixPaths.tempWorkspace("url-\(IDGen.short())")
+        } catch {
+            urlState = .failed(error.localizedDescription)
+            return
+        }
+
+        let importer = urlImporter
+        let stream = AsyncStream<URLImportState> { cont in
+            Task { @MainActor in
+                let result = await importer.ingest(
+                    rawURL: raw,
+                    tempDir: tempDir,
+                    onStateChange: { state in cont.yield(state) }
+                )
+                cont.yield(
+                    {
+                        switch result {
+                        case .success(let asset): return .completed(asset)
+                        case .failure(let err):   return .failed(err.message)
+                        }
+                    }()
+                )
+                cont.finish()
+            }
+        }
+
+        for await state in stream {
+            urlState = state
+            if case .completed(let asset) = state {
+                currentSources.append(asset)
+                refreshSelectedTarget()
+                urlInput = ""
+            }
+        }
+    }
+
+    // MARK: - Target options
+
+    public var availableTargets: [FileFormat] {
+        guard !currentSources.isEmpty else { return [] }
+        let perSource = currentSources.map { engine.supportedTargets(for: $0.kind) }
+        guard let first = perSource.first else { return [] }
+        // intersection to only offer targets supported by ALL sources
+        return first.filter { candidate in
+            perSource.allSatisfy { $0.contains(candidate) }
+        }
+    }
+
+    private func refreshSelectedTarget() {
+        let targets = availableTargets
+        if let current = selectedTarget, targets.contains(current) { return }
+        selectedTarget = targets.first
+    }
+
+    // MARK: - Conversion
+
+    public func startConversion() async {
+        guard let target = selectedTarget else { return }
+        for asset in currentSources {
+            let job = ConversionJob(
+                source: asset,
+                target: target,
+                options: options,
+                destinationDirectory: destinationDirectory
+            )
+            await queue.enqueue(job)
+        }
+        clearSources()
+        tab = .queue
+    }
+
+    // MARK: - Queue actions
+
+    public func cancel(id: String) async { await queue.cancel(id: id) }
+    public func retry(id: String) async { await queue.retry(id: id) }
+    public func remove(id: String) async { await queue.remove(id: id) }
+    public func clearCompleted() async { await queue.clearCompleted() }
+
+    // MARK: - Presets
+
+    public func applyPreset(_ preset: Preset) {
+        // If preset matches a currently-loaded source, set target + options.
+        if let first = currentSources.first, preset.matcher.matches(first.kind) {
+            selectedTarget = preset.target
+            options = preset.options
+        }
+    }
+
+    public func addPreset(_ preset: Preset) async {
+        await presets.add(preset)
+        presetList = await presets.snapshot()
+    }
+
+    public func deletePreset(id: String) async {
+        await presets.delete(id: id)
+        presetList = await presets.snapshot()
+    }
+
+    // MARK: - Settings
+
+    public func updateSettings(_ mutate: @escaping @Sendable (inout MorphixSettings) -> Void) async {
+        let next = await settingsStore.update(mutate)
+        self.settings = next
+        self.destinationDirectory = next.defaultDestinationDirectory
+    }
+
+    // MARK: - History
+
+    public func clearHistory() async {
+        await history.clear()
+        historyItems = []
+    }
+
+    public func deleteHistory(id: String) async {
+        await history.delete(id: id)
+        historyItems = await history.snapshot()
+    }
+}
+
+// MARK: - Source display helpers
+
+public extension SourceAsset {
+    var symbolName: String {
+        guard let fam = family else { return "globe" }
+        switch fam {
+        case .document:  return "doc.text"
+        case .image:     return "photo"
+        case .audio:     return "waveform"
+        case .video:     return "film"
+        case .archive:   return "archivebox"
+        case .subtitle:  return "captions.bubble"
+        case .data:      return "curlybraces"
+        }
+    }
+
+    var familyKey: String {
+        switch kind {
+        case .webpage: return "webpage"
+        default:       return family?.rawValue ?? "document"
+        }
+    }
+
+    var subtitleText: String {
+        switch kind {
+        case .file(_, let fmt):
+            if let size = sizeBytes { return "\(fmt.displayName) · \(Self.formatBytes(size))" }
+            return fmt.displayName
+        case .webpage(let url):
+            return url.host ?? url.absoluteString
+        case .remoteFile(let url, let fmt?):
+            return "\(fmt.displayName) · \(url.host ?? "")"
+        case .remoteFile(let url, _):
+            return url.host ?? url.absoluteString
+        }
+    }
+
+    private static func formatBytes(_ bytes: Int64) -> String {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useKB, .useMB, .useGB]
+        f.countStyle = .file
+        return f.string(fromByteCount: bytes)
+    }
+}

@@ -103,7 +103,232 @@ public actor PresetStore {
     // To make seeding idempotent we also pin `createdAt` to a fixed epoch.
 
     public static var defaults: [Preset] {
-        documentPresets + webpagePresets + imageFamilyPresets + imagePairPresets
+        documentPresets
+            + webpagePresets
+            + pdfUtilityPresets
+            + dataPresets
+            + subtitlePresets
+            + archivePresets
+            + audioPresets
+            + videoPresets
+            + imageFamilyPresets
+            + imagePairPresets
+    }
+
+    // MARK: PDF utilities
+
+    private static var pdfUtilityPresets: [Preset] {
+        [
+            seed("pdf-to-png", "PDF → PNG (144 DPI, one image per page)",
+                 symbol: "doc.on.doc",
+                 matcher: .anyFileFormat(.pdf), target: .png,
+                 options: .init(pdfImageDPI: 144)),
+
+            seed("pdf-to-png-hi", "PDF → PNG (300 DPI, print quality)",
+                 symbol: "doc.on.doc.fill",
+                 matcher: .anyFileFormat(.pdf), target: .png,
+                 options: .init(pdfImageDPI: 300)),
+
+            seed("pdf-to-jpg", "PDF → JPG (144 DPI, share friendly)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.pdf), target: .jpeg,
+                 options: .init(imageQuality: 0.88, pdfImageDPI: 144)),
+
+            seed("pdf-to-tiff", "PDF → TIFF (300 DPI, archival)",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.pdf), target: .tiff,
+                 options: .init(pdfImageDPI: 300)),
+
+            seed("pdf-extract-text", "PDF → Plain Text (extract)",
+                 symbol: "text.alignleft",
+                 matcher: .anyFileFormat(.pdf), target: .plainText,
+                 options: .default),
+
+            seed("pdf-rewrite", "PDF → PDF (rewrite / slim)",
+                 symbol: "doc.text.magnifyingglass",
+                 matcher: .anyFileFormat(.pdf), target: .pdf,
+                 options: .default)
+        ]
+    }
+
+    // MARK: Structured data
+
+    private static var dataPresets: [Preset] {
+        [
+            seed("json-pretty", "JSON → JSON (pretty-print, sorted keys)",
+                 symbol: "curlybraces",
+                 matcher: .anyFileFormat(.json), target: .json,
+                 options: .init(jsonPretty: true)),
+            seed("json-minify", "JSON → JSON (minify)",
+                 symbol: "text.justify",
+                 matcher: .anyFileFormat(.json), target: .json,
+                 options: .init(jsonPretty: false)),
+            seed("json-to-xml", "JSON → XML",
+                 symbol: "chevron.left.forwardslash.chevron.right",
+                 matcher: .anyFileFormat(.json), target: .xml,
+                 options: .default),
+            seed("xml-to-json", "XML → JSON",
+                 symbol: "curlybraces",
+                 matcher: .anyFileFormat(.xml), target: .json,
+                 options: .init(jsonPretty: true)),
+            seed("json-to-csv", "JSON array → CSV",
+                 symbol: "tablecells",
+                 matcher: .anyFileFormat(.json), target: .csv,
+                 options: .default),
+            seed("csv-to-json", "CSV → JSON array",
+                 symbol: "curlybraces",
+                 matcher: .anyFileFormat(.csv), target: .json,
+                 options: .init(jsonPretty: true)),
+            seed("md-to-html", "Markdown → HTML (styled)",
+                 symbol: "curlybraces.square",
+                 matcher: .anyFileFormat(.markdown), target: .html,
+                 options: .default)
+        ]
+    }
+
+    // MARK: Subtitles
+
+    private static var subtitlePresets: [Preset] {
+        [
+            seed("srt-to-vtt", "SRT → WebVTT",
+                 symbol: "captions.bubble",
+                 matcher: .anyFileFormat(.srt), target: .vtt,
+                 options: .default),
+            seed("vtt-to-srt", "WebVTT → SRT",
+                 symbol: "captions.bubble",
+                 matcher: .anyFileFormat(.vtt), target: .srt,
+                 options: .default),
+            seed("srt-to-ass", "SRT → ASS (styled)",
+                 symbol: "captions.bubble.fill",
+                 matcher: .anyFileFormat(.srt), target: .ass,
+                 options: .default),
+            seed("vtt-to-ass", "WebVTT → ASS (styled)",
+                 symbol: "captions.bubble.fill",
+                 matcher: .anyFileFormat(.vtt), target: .ass,
+                 options: .default),
+            seed("srt-shift-plus-1", "SRT timing +1s (delay)",
+                 symbol: "clock.arrow.circlepath",
+                 matcher: .anyFileFormat(.srt), target: .srt,
+                 options: .init(subtitleShiftSeconds: 1.0)),
+            seed("srt-shift-minus-1", "SRT timing −1s (advance)",
+                 symbol: "clock.arrow.circlepath",
+                 matcher: .anyFileFormat(.srt), target: .srt,
+                 options: .init(subtitleShiftSeconds: -1.0))
+        ]
+    }
+
+    // MARK: Archives
+
+    private static var archivePresets: [Preset] {
+        [
+            seed("zip-folder", "Any file → ZIP (one archive)",
+                 symbol: "archivebox",
+                 matcher: .anyInFamily(.document), target: .zip,
+                 options: .default),
+            seed("tar-gz-folder", "Any file → tar.gz",
+                 symbol: "archivebox",
+                 matcher: .anyInFamily(.document), target: .targz,
+                 options: .default),
+            seed("unzip", "ZIP → Extract folder",
+                 symbol: "archivebox.circle",
+                 matcher: .anyFileFormat(.zip), target: .zip,
+                 options: .default),
+            seed("untar", "tar → Extract folder",
+                 symbol: "archivebox.circle",
+                 matcher: .anyFileFormat(.tar), target: .tar,
+                 options: .default),
+            seed("untargz", "tar.gz → Extract folder",
+                 symbol: "archivebox.circle",
+                 matcher: .anyFileFormat(.targz), target: .targz,
+                 options: .default)
+        ]
+    }
+
+    // MARK: Audio
+
+    private static var audioPresets: [Preset] {
+        [
+            seed("audio-mp3-192", "Any audio → MP3 (192 kbps stereo)",
+                 symbol: "waveform",
+                 matcher: .anyInFamily(.audio), target: .mp3,
+                 options: .init(audioBitrateKbps: 192, audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("audio-mp3-320", "Any audio → MP3 (320 kbps high quality)",
+                 symbol: "waveform",
+                 matcher: .anyInFamily(.audio), target: .mp3,
+                 options: .init(audioBitrateKbps: 320, audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("audio-m4a-192", "Any audio → M4A/AAC (192 kbps)",
+                 symbol: "waveform.circle",
+                 matcher: .anyInFamily(.audio), target: .m4a,
+                 options: .init(audioBitrateKbps: 192, audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("audio-flac", "Any audio → FLAC (lossless)",
+                 symbol: "waveform.path.ecg",
+                 matcher: .anyInFamily(.audio), target: .flac,
+                 options: .init(audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("audio-wav-16", "Any audio → WAV (16-bit PCM)",
+                 symbol: "waveform",
+                 matcher: .anyInFamily(.audio), target: .wav,
+                 options: .init(audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("audio-mono-podcast", "Any audio → MP3 mono podcast (96 kbps)",
+                 symbol: "mic",
+                 matcher: .anyInFamily(.audio), target: .mp3,
+                 options: .init(audioBitrateKbps: 96, audioSampleRate: 44100, audioChannels: .mono)),
+
+            seed("video-extract-mp3", "Any video → MP3 (extract audio, 192 kbps)",
+                 symbol: "music.note",
+                 matcher: .anyInFamily(.video), target: .mp3,
+                 options: .init(audioBitrateKbps: 192, audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("video-extract-m4a", "Any video → M4A (extract audio, 192 kbps)",
+                 symbol: "music.note",
+                 matcher: .anyInFamily(.video), target: .m4a,
+                 options: .init(audioBitrateKbps: 192, audioSampleRate: 44100, audioChannels: .stereo)),
+
+            seed("video-extract-flac", "Any video → FLAC (extract audio, lossless)",
+                 symbol: "music.note.house",
+                 matcher: .anyInFamily(.video), target: .flac,
+                 options: .init(audioSampleRate: 48000, audioChannels: .stereo))
+        ]
+    }
+
+    // MARK: Video
+
+    private static var videoPresets: [Preset] {
+        [
+            seed("video-mp4-web", "Any video → MP4 (web, 1080p, H.264)",
+                 symbol: "film",
+                 matcher: .anyInFamily(.video), target: .mp4,
+                 options: .init(videoCRF: 23, videoMaxHeight: 1080, videoCodec: .h264)),
+
+            seed("video-mp4-720", "Any video → MP4 (720p, H.264 small)",
+                 symbol: "film",
+                 matcher: .anyInFamily(.video), target: .mp4,
+                 options: .init(videoCRF: 24, videoMaxHeight: 720, videoCodec: .h264)),
+
+            seed("video-mp4-hevc", "Any video → MP4 (1080p, HEVC)",
+                 symbol: "film.stack",
+                 matcher: .anyInFamily(.video), target: .mp4,
+                 options: .init(videoCRF: 26, videoMaxHeight: 1080, videoCodec: .hevc)),
+
+            seed("video-mov-apple", "Any video → MOV (for Apple devices, 1080p H.264)",
+                 symbol: "appletv",
+                 matcher: .anyInFamily(.video), target: .mov,
+                 options: .init(audioBitrateKbps: 192, videoCRF: 22, videoMaxHeight: 1080, videoCodec: .h264)),
+
+            seed("video-webm-vp9", "Any video → WebM (VP9, 1080p)",
+                 symbol: "globe",
+                 matcher: .anyInFamily(.video), target: .webm,
+                 options: .init(audioBitrateKbps: 128, videoCRF: 32, videoMaxHeight: 1080, videoCodec: .vp9)),
+
+            seed("video-mute", "Any video → MP4 (mute, keep video)",
+                 symbol: "speaker.slash.fill",
+                 matcher: .anyInFamily(.video), target: .mp4,
+                 options: .init(videoCRF: 23, videoMaxHeight: 1080, videoCodec: .h264, videoMute: true))
+        ]
     }
 
     // MARK: Documents → PDF

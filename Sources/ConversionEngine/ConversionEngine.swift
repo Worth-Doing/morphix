@@ -13,8 +13,15 @@ public final class ConversionEngine: @unchecked Sendable {
     public static func defaultEngine() -> ConversionEngine {
         ConversionEngine(adapters: [
             MarkdownPDFAdapter(),
+            MarkdownHTMLAdapter(),
             WebpagePDFAdapter(),
-            ImageAdapter()
+            PDFUtilityAdapter(),
+            ImageAdapter(),
+            StructuredDataAdapter(),
+            SubtitleAdapter(),
+            ArchiveAdapter(),
+            FFmpegAudioAdapter(),
+            FFmpegVideoAdapter()
         ])
     }
 

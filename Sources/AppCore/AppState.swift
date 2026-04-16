@@ -273,11 +273,16 @@ public final class AppState: ObservableObject {
     // MARK: - Presets
 
     public func applyPreset(_ preset: Preset) {
-        // If preset matches a currently-loaded source, set target + options.
-        if let first = currentSources.first, preset.matcher.matches(first.kind) {
-            selectedTarget = preset.target
-            options = preset.options
-        }
+        // Accept the preset if: no sources loaded yet (user is staging), or
+        // at least one source matches. With mixed sources where only some
+        // match, the target pill will still reflect the preset; the engine
+        // will surface compatibility errors per-job at conversion time.
+        let anyMatches = currentSources.isEmpty
+            || currentSources.contains { preset.matcher.matches($0.kind) }
+        guard anyMatches else { return }
+        selectedTarget = preset.target
+        options = preset.options
+        if tab != .home { tab = .home }
     }
 
     public func addPreset(_ preset: Preset) async {

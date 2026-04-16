@@ -70,6 +70,13 @@ private struct PresetDetailCard: View {
                     Text("Target: \(preset.target.displayName)")
                         .font(Typography.caption)
                     Spacer()
+                    Button {
+                        state.applyPreset(preset)
+                    } label: {
+                        Label("Apply", systemImage: "wand.and.stars")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
             }
         }

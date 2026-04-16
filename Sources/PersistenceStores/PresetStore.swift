@@ -7,6 +7,20 @@ public actor PresetStore {
     private var presets: [Preset] = []
     private var loaded = false
 
+    /// Seed presets all use this ID prefix so we can refresh them on launch
+    /// without clobbering user-created custom presets.
+    private static let builtinPrefix = "builtin."
+
+    /// Names used by the original 4 seed presets (pre-expansion).
+    /// We clear these once so users who already have presets.json pick up
+    /// the expanded library on next launch.
+    private static let legacyBuiltinNames: Set<String> = [
+        "Markdown → Print-ready PDF",
+        "HEIC → JPG (high quality)",
+        "PNG → WebP",
+        "Webpage → PDF (clean)"
+    ]
+
     public init(fileURL: URL? = nil) {
         if let fileURL {
             self.fileURL = fileURL
@@ -20,16 +34,25 @@ public actor PresetStore {
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
+
+        var existing: [Preset] = []
         if FileManager.default.fileExists(atPath: fileURL.path) {
             do {
                 let data = try Data(contentsOf: fileURL)
-                presets = try JSONDecoder.morphix.decode([Preset].self, from: data)
-                return
+                existing = try JSONDecoder.morphix.decode([Preset].self, from: data)
             } catch {
                 MorphixLog.store.error("PresetStore load failed: \(error.localizedDescription, privacy: .public)")
             }
         }
-        presets = Self.defaults
+
+        // Preserve user-created presets. Drop all previous builtins and
+        // any lingering legacy-named seeds so the new library takes over.
+        let userPresets = existing.filter { preset in
+            !preset.id.hasPrefix(Self.builtinPrefix)
+                && !Self.legacyBuiltinNames.contains(preset.name)
+        }
+
+        presets = Self.defaults + userPresets
         persist()
     }
 
@@ -73,38 +96,399 @@ public actor PresetStore {
         snapshot().filter { $0.matcher.matches(kind) }
     }
 
-    // MARK: - Built-in starter presets
+    // MARK: - Built-in preset library
+    //
+    // All built-ins share the `builtin.` ID prefix. Any preset without that
+    // prefix is treated as a user preset and preserved across upgrades.
+    // To make seeding idempotent we also pin `createdAt` to a fixed epoch.
 
     public static var defaults: [Preset] {
+        documentPresets + webpagePresets + imageFamilyPresets + imagePairPresets
+    }
+
+    // MARK: Documents → PDF
+
+    private static var documentPresets: [Preset] {
         [
-            Preset(
-                name: "Markdown → Print-ready PDF",
-                symbolName: "doc.richtext",
-                matcher: .anyFileFormat(.markdown),
-                target: .pdf,
-                options: ConversionOptions(pageSize: .letter, pageMargins: 0.75)
-            ),
-            Preset(
-                name: "HEIC → JPG (high quality)",
-                symbolName: "photo",
-                matcher: .anyFileFormat(.heic),
-                target: .jpeg,
-                options: ConversionOptions(imageQuality: 0.9, stripMetadata: false)
-            ),
-            Preset(
-                name: "PNG → WebP",
-                symbolName: "photo.on.rectangle",
-                matcher: .anyFileFormat(.png),
-                target: .webp,
-                options: ConversionOptions(imageQuality: 0.85)
-            ),
-            Preset(
-                name: "Webpage → PDF (clean)",
-                symbolName: "safari",
-                matcher: .webpage,
-                target: .pdf,
-                options: ConversionOptions(pageSize: .letter, waitForNetworkIdleSeconds: 1.5)
-            )
+            seed("md-pdf-letter-std", "Markdown → PDF (US Letter)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .letter, pageMargins: 0.75)),
+
+            seed("md-pdf-letter-narrow", "Markdown → PDF (US Letter, narrow margins)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .letter, pageMargins: 0.5)),
+
+            seed("md-pdf-letter-wide", "Markdown → PDF (US Letter, wide margins)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .letter, pageMargins: 1.25)),
+
+            seed("md-pdf-a4-std", "Markdown → PDF (A4)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .a4, pageMargins: 0.75)),
+
+            seed("md-pdf-a4-narrow", "Markdown → PDF (A4, narrow margins)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .a4, pageMargins: 0.5)),
+
+            seed("md-pdf-a5-booklet", "Markdown → PDF (A5 booklet)",
+                 symbol: "book",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .a5, pageMargins: 0.5)),
+
+            seed("md-pdf-legal", "Markdown → PDF (US Legal)",
+                 symbol: "doc.richtext",
+                 matcher: .anyFileFormat(.markdown), target: .pdf,
+                 options: .init(pageSize: .legal, pageMargins: 1.0)),
+
+            seed("txt-pdf-letter", "Plain Text → PDF (US Letter)",
+                 symbol: "text.alignleft",
+                 matcher: .anyFileFormat(.plainText), target: .pdf,
+                 options: .init(pageSize: .letter, pageMargins: 0.75)),
+
+            seed("txt-pdf-a4", "Plain Text → PDF (A4)",
+                 symbol: "text.alignleft",
+                 matcher: .anyFileFormat(.plainText), target: .pdf,
+                 options: .init(pageSize: .a4, pageMargins: 0.75)),
+
+            seed("txt-pdf-legal", "Plain Text → PDF (US Legal)",
+                 symbol: "text.alignleft",
+                 matcher: .anyFileFormat(.plainText), target: .pdf,
+                 options: .init(pageSize: .legal, pageMargins: 1.0)),
+
+            seed("html-pdf-letter", "HTML → PDF (US Letter)",
+                 symbol: "curlybraces.square",
+                 matcher: .anyFileFormat(.html), target: .pdf,
+                 options: .init(pageSize: .letter, pageMargins: 0.75)),
+
+            seed("html-pdf-a4", "HTML → PDF (A4)",
+                 symbol: "curlybraces.square",
+                 matcher: .anyFileFormat(.html), target: .pdf,
+                 options: .init(pageSize: .a4, pageMargins: 0.75)),
+
+            seed("html-pdf-tabloid", "HTML → PDF (Tabloid wide)",
+                 symbol: "curlybraces.square",
+                 matcher: .anyFileFormat(.html), target: .pdf,
+                 options: .init(pageSize: .tabloid, pageMargins: 0.75))
         ]
+    }
+
+    // MARK: Webpage URL → PDF
+
+    private static var webpagePresets: [Preset] {
+        [
+            seed("web-pdf-letter-std", "Webpage → PDF (US Letter, clean)",
+                 symbol: "safari",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .letter, waitForNetworkIdleSeconds: 1.5)),
+
+            seed("web-pdf-a4-std", "Webpage → PDF (A4, clean)",
+                 symbol: "safari",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .a4, waitForNetworkIdleSeconds: 1.5)),
+
+            seed("web-pdf-letter-slow", "Webpage → PDF (US Letter, slow JS 4s wait)",
+                 symbol: "safari",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .letter, waitForNetworkIdleSeconds: 4.0)),
+
+            seed("web-pdf-a4-slow", "Webpage → PDF (A4, slow JS 4s wait)",
+                 symbol: "safari",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .a4, waitForNetworkIdleSeconds: 4.0)),
+
+            seed("web-pdf-tabloid", "Webpage → PDF (Tabloid, wide layout)",
+                 symbol: "globe",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .tabloid, waitForNetworkIdleSeconds: 2.0)),
+
+            seed("web-pdf-a3-archive", "Webpage → PDF (A3 archival)",
+                 symbol: "archivebox",
+                 matcher: .webpage, target: .pdf,
+                 options: .init(pageSize: .a3, waitForNetworkIdleSeconds: 3.0))
+        ]
+    }
+
+    // MARK: Image family presets (apply to any image)
+
+    private static var imageFamilyPresets: [Preset] {
+        [
+            seed("img-jpg-web", "Any image → JPG (Web 1920px, 80%, no EXIF)",
+                 symbol: "photo.on.rectangle.angled",
+                 matcher: .anyInFamily(.image), target: .jpeg,
+                 options: .init(imageQuality: 0.8, stripMetadata: true, resizeMaxDimension: 1920)),
+
+            seed("img-jpg-email", "Any image → JPG (Email 1280px, 70%)",
+                 symbol: "envelope",
+                 matcher: .anyInFamily(.image), target: .jpeg,
+                 options: .init(imageQuality: 0.7, stripMetadata: true, resizeMaxDimension: 1280)),
+
+            seed("img-jpg-max", "Any image → JPG (Max quality 95%)",
+                 symbol: "star.fill",
+                 matcher: .anyInFamily(.image), target: .jpeg,
+                 options: .init(imageQuality: 0.95)),
+
+            seed("img-webp-tiny", "Any image → WebP (Web 1920px, 70%)",
+                 symbol: "arrow.down.right.and.arrow.up.left",
+                 matcher: .anyInFamily(.image), target: .webp,
+                 options: .init(imageQuality: 0.7, stripMetadata: true, resizeMaxDimension: 1920)),
+
+            seed("img-webp-quality", "Any image → WebP (Web 1920px, 85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyInFamily(.image), target: .webp,
+                 options: .init(imageQuality: 0.85, resizeMaxDimension: 1920)),
+
+            seed("img-png-lossless", "Any image → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyInFamily(.image), target: .png,
+                 options: .default),
+
+            seed("img-heic-compact", "Any image → HEIC (85% compact)",
+                 symbol: "camera",
+                 matcher: .anyInFamily(.image), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+
+            seed("img-tiff-archive", "Any image → TIFF (Archive)",
+                 symbol: "photo.stack",
+                 matcher: .anyInFamily(.image), target: .tiff,
+                 options: .default)
+        ]
+    }
+
+    // MARK: Specific image pair presets
+
+    private static var imagePairPresets: [Preset] {
+        heicPairs + pngPairs + jpgPairs + webpPairs + tiffPairs + gifPairs + bmpPairs
+    }
+
+    private static var heicPairs: [Preset] {
+        [
+            seed("heic-jpg-hq", "HEIC → JPG (High quality 90%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.heic), target: .jpeg,
+                 options: .init(imageQuality: 0.9)),
+            seed("heic-jpg-max", "HEIC → JPG (Archival 100%)",
+                 symbol: "camera.fill",
+                 matcher: .anyFileFormat(.heic), target: .jpeg,
+                 options: .init(imageQuality: 1.0)),
+            seed("heic-jpg-share", "HEIC → JPG (Share 2000px, 85%)",
+                 symbol: "square.and.arrow.up",
+                 matcher: .anyFileFormat(.heic), target: .jpeg,
+                 options: .init(imageQuality: 0.85, stripMetadata: true, resizeMaxDimension: 2000)),
+            seed("heic-png", "HEIC → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.heic), target: .png,
+                 options: .default),
+            seed("heic-webp", "HEIC → WebP (85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.heic), target: .webp,
+                 options: .init(imageQuality: 0.85)),
+            seed("heic-tiff", "HEIC → TIFF (Archive)",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.heic), target: .tiff,
+                 options: .default),
+            seed("heic-bmp", "HEIC → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.heic), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var pngPairs: [Preset] {
+        [
+            seed("png-jpg-hq", "PNG → JPG (High quality 90%)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.png), target: .jpeg,
+                 options: .init(imageQuality: 0.9)),
+            seed("png-jpg-web", "PNG → JPG (Web 1920px, 80%, no EXIF)",
+                 symbol: "photo.on.rectangle.angled",
+                 matcher: .anyFileFormat(.png), target: .jpeg,
+                 options: .init(imageQuality: 0.8, stripMetadata: true, resizeMaxDimension: 1920)),
+            seed("png-webp-std", "PNG → WebP (85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.png), target: .webp,
+                 options: .init(imageQuality: 0.85)),
+            seed("png-webp-tiny", "PNG → WebP (Web 1920px, 65%)",
+                 symbol: "arrow.down.right.and.arrow.up.left",
+                 matcher: .anyFileFormat(.png), target: .webp,
+                 options: .init(imageQuality: 0.65, stripMetadata: true, resizeMaxDimension: 1920)),
+            seed("png-heic", "PNG → HEIC (85%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.png), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+            seed("png-tiff", "PNG → TIFF (Archive)",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.png), target: .tiff,
+                 options: .default),
+            seed("png-bmp", "PNG → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.png), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var jpgPairs: [Preset] {
+        [
+            seed("jpg-png", "JPG → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.jpeg), target: .png,
+                 options: .default),
+            seed("jpg-webp", "JPG → WebP (85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.jpeg), target: .webp,
+                 options: .init(imageQuality: 0.85)),
+            seed("jpg-webp-tiny", "JPG → WebP (Web 1920px, 65%)",
+                 symbol: "arrow.down.right.and.arrow.up.left",
+                 matcher: .anyFileFormat(.jpeg), target: .webp,
+                 options: .init(imageQuality: 0.65, stripMetadata: true, resizeMaxDimension: 1920)),
+            seed("jpg-heic", "JPG → HEIC (85%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.jpeg), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+            seed("jpg-tiff", "JPG → TIFF (Archive)",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.jpeg), target: .tiff,
+                 options: .default),
+            seed("jpg-bmp", "JPG → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.jpeg), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var webpPairs: [Preset] {
+        [
+            seed("webp-png", "WebP → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.webp), target: .png,
+                 options: .default),
+            seed("webp-jpg", "WebP → JPG (High quality 90%)",
+                 symbol: "photo.artframe",
+                 matcher: .anyFileFormat(.webp), target: .jpeg,
+                 options: .init(imageQuality: 0.9)),
+            seed("webp-jpg-share", "WebP → JPG (Share 1920px, 80%)",
+                 symbol: "square.and.arrow.up",
+                 matcher: .anyFileFormat(.webp), target: .jpeg,
+                 options: .init(imageQuality: 0.8, stripMetadata: true, resizeMaxDimension: 1920)),
+            seed("webp-heic", "WebP → HEIC (85%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.webp), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+            seed("webp-tiff", "WebP → TIFF (Archive)",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.webp), target: .tiff,
+                 options: .default),
+            seed("webp-bmp", "WebP → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.webp), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var tiffPairs: [Preset] {
+        [
+            seed("tiff-png", "TIFF → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.tiff), target: .png,
+                 options: .default),
+            seed("tiff-jpg", "TIFF → JPG (Print 95%)",
+                 symbol: "printer",
+                 matcher: .anyFileFormat(.tiff), target: .jpeg,
+                 options: .init(imageQuality: 0.95)),
+            seed("tiff-webp", "TIFF → WebP (90%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.tiff), target: .webp,
+                 options: .init(imageQuality: 0.9)),
+            seed("tiff-heic", "TIFF → HEIC (90%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.tiff), target: .heic,
+                 options: .init(imageQuality: 0.9)),
+            seed("tiff-bmp", "TIFF → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.tiff), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var gifPairs: [Preset] {
+        [
+            seed("gif-png", "GIF → PNG (First frame, lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.gif), target: .png,
+                 options: .default),
+            seed("gif-jpg", "GIF → JPG (First frame, 85%)",
+                 symbol: "photo.artframe",
+                 matcher: .anyFileFormat(.gif), target: .jpeg,
+                 options: .init(imageQuality: 0.85)),
+            seed("gif-webp", "GIF → WebP (85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.gif), target: .webp,
+                 options: .init(imageQuality: 0.85)),
+            seed("gif-heic", "GIF → HEIC (85%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.gif), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+            seed("gif-tiff", "GIF → TIFF",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.gif), target: .tiff,
+                 options: .default),
+            seed("gif-bmp", "GIF → BMP",
+                 symbol: "rectangle.checkered",
+                 matcher: .anyFileFormat(.gif), target: .bmp,
+                 options: .default)
+        ]
+    }
+
+    private static var bmpPairs: [Preset] {
+        [
+            seed("bmp-png", "BMP → PNG (Lossless)",
+                 symbol: "photo",
+                 matcher: .anyFileFormat(.bmp), target: .png,
+                 options: .default),
+            seed("bmp-jpg", "BMP → JPG (90%)",
+                 symbol: "photo.artframe",
+                 matcher: .anyFileFormat(.bmp), target: .jpeg,
+                 options: .init(imageQuality: 0.9)),
+            seed("bmp-webp", "BMP → WebP (85%)",
+                 symbol: "photo.on.rectangle",
+                 matcher: .anyFileFormat(.bmp), target: .webp,
+                 options: .init(imageQuality: 0.85)),
+            seed("bmp-heic", "BMP → HEIC (85%)",
+                 symbol: "camera",
+                 matcher: .anyFileFormat(.bmp), target: .heic,
+                 options: .init(imageQuality: 0.85)),
+            seed("bmp-tiff", "BMP → TIFF",
+                 symbol: "photo.stack",
+                 matcher: .anyFileFormat(.bmp), target: .tiff,
+                 options: .default)
+        ]
+    }
+
+    // MARK: Helpers
+
+    /// Stable seed timestamp so reconciliation is idempotent.
+    private static let seedEpoch = Date(timeIntervalSince1970: 0)
+
+    private static func seed(
+        _ slug: String,
+        _ name: String,
+        symbol: String,
+        matcher: PresetMatcher,
+        target: FileFormat,
+        options: ConversionOptions
+    ) -> Preset {
+        Preset(
+            id: builtinPrefix + slug,
+            name: name,
+            symbolName: symbol,
+            matcher: matcher,
+            target: target,
+            options: options,
+            createdAt: seedEpoch
+        )
     }
 }

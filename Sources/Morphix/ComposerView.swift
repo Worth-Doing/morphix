@@ -204,11 +204,21 @@ struct ComposerView: View {
                 Text("Presets:")
                     .font(Typography.caption)
                     .foregroundStyle(.secondary)
-                ForEach(matching.prefix(3)) { preset in
-                    Button(preset.name) { state.applyPreset(preset) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                Menu {
+                    ForEach(matching) { preset in
+                        Button {
+                            state.applyPreset(preset)
+                        } label: {
+                            Label(preset.name, systemImage: preset.symbolName)
+                        }
+                    }
+                } label: {
+                    Label("\(matching.count) available", systemImage: "chevron.down")
+                        .font(Typography.caption)
                 }
+                .menuStyle(.borderlessButton)
+                .controlSize(.small)
+                .fixedSize()
             }
         }
     }

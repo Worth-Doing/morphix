@@ -21,6 +21,39 @@ struct MainWindow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.background)
+            .overlay(alignment: .bottomTrailing) {
+                ToastOverlay(center: state.toasts)
+                    .frame(maxWidth: 460)
+            }
+        }
+    }
+}
+
+/// Observes the ToastCenter and renders a DesignSystem.ToastStackView.
+private struct ToastOverlay: View {
+    @ObservedObject var center: ToastCenter
+
+    var body: some View {
+        ToastStackView(
+            items: center.toasts.map { toast in
+                ToastItem(
+                    id: toast.id,
+                    title: toast.title,
+                    message: toast.message,
+                    kind: map(toast.kind)
+                )
+            },
+            onDismiss: { id in center.dismiss(id: id) }
+        )
+        .allowsHitTesting(!center.toasts.isEmpty)
+    }
+
+    private func map(_ kind: ToastCenter.Toast.Kind) -> ToastKind {
+        switch kind {
+        case .info:     return .info
+        case .success:  return .success
+        case .warning:  return .warning
+        case .error:    return .error
         }
     }
 }

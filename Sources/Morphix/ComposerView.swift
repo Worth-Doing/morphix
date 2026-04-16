@@ -75,14 +75,18 @@ struct ComposerView: View {
 
                 let targets = state.availableTargets
                 if targets.isEmpty {
-                    Text("No overlapping target formats for the selected sources.")
-                        .font(Typography.body)
-                        .foregroundStyle(.red)
+                    Banner(
+                        .warning,
+                        title: "No overlapping target formats",
+                        message: "Your selected sources don't share any common output. Remove incompatible sources to continue.",
+                        action: (label: "Clear sources", handler: { state.clearSources() })
+                    )
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: Spacing.s)], spacing: Spacing.s) {
                         ForEach(targets, id: \.self) { target in
                             TargetPill(
-                                target: target,
+                                label: target.displayName,
+                                symbolName: symbolFor(target),
                                 isSelected: state.selectedTarget == target,
                                 onSelect: { state.selectedTarget = target }
                             )
@@ -237,31 +241,14 @@ struct ComposerView: View {
     }
 }
 
-private struct TargetPill: View {
-    let target: FileFormat
-    let isSelected: Bool
-    let onSelect: () -> Void
-
-    var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: Spacing.xs) {
-                Text(target.displayName)
-                    .font(Typography.bodyStrong)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.s)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.15) : Palette.panelElevated)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor : Palette.border, lineWidth: isSelected ? 2 : 1)
-            )
-            .foregroundStyle(isSelected ? Color.accentColor : .primary)
-        }
-        .buttonStyle(.plain)
+private func symbolFor(_ format: FileFormat) -> String? {
+    switch format.family {
+    case .document:  return "doc.text"
+    case .image:     return "photo"
+    case .audio:     return "waveform"
+    case .video:     return "film"
+    case .archive:   return "archivebox"
+    case .subtitle:  return "captions.bubble"
+    case .data:      return "curlybraces"
     }
 }

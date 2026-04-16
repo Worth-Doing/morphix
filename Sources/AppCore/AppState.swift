@@ -20,6 +20,7 @@ public final class AppState: ObservableObject {
     public let history: HistoryStore
     public let presets: PresetStore
     public let settingsStore: SettingsStore
+    public let toasts: ToastCenter
 
     // MARK: - UI state
     @Published public var tab: AppTab = .home
@@ -50,6 +51,7 @@ public final class AppState: ObservableObject {
         self.history = HistoryStore()
         self.presets = PresetStore()
         self.settingsStore = SettingsStore()
+        self.toasts = ToastCenter()
 
         let runner: JobRunner = { job, workspace, progress, log in
             try await engine.run(job: job, workspace: workspace, progress: progress, log: log)
@@ -72,6 +74,9 @@ public final class AppState: ObservableObject {
         self.historyItems = loadedHistory
         self.presetList = loadedPresets
 
+        // Sync queue parallelism with persisted setting.
+        await queue.setMaxConcurrent(loadedSettings.maxConcurrentJobs)
+
         // Subscribe to queue events
         let stream = await queue.events()
         Task { [weak self] in
@@ -90,14 +95,32 @@ public final class AppState: ObservableObject {
     private func handleQueueEvent(_ event: QueueEvent) async {
         switch event {
         case .enqueued(let record), .updated(let record):
+            let wasTerminalBefore = queueRecords.first(where: { $0.id == record.id })?.isTerminal ?? false
             if let idx = queueRecords.firstIndex(where: { $0.id == record.id }) {
                 queueRecords[idx] = record
             } else {
                 queueRecords.insert(record, at: 0)
             }
-            if record.isTerminal { await appendHistory(for: record) }
+            if record.isTerminal, !wasTerminalBefore {
+                await appendHistory(for: record)
+                postTerminalToast(for: record)
+            }
         case .removed(let id):
             queueRecords.removeAll { $0.id == id }
+        }
+    }
+
+    private func postTerminalToast(for record: JobRecord) {
+        let name = record.job.source.displayName
+        switch record.state {
+        case .completed:
+            toasts.success("Converted \(name)", "→ \(record.job.target.displayName)")
+        case .failed(let err):
+            toasts.error("Couldn't convert \(name)", err.message)
+        case .cancelled:
+            toasts.info("Cancelled \(name)")
+        default:
+            break
         }
     }
 
@@ -220,10 +243,16 @@ public final class AppState: ObservableObject {
 
         for await state in stream {
             urlState = state
-            if case .completed(let asset) = state {
+            switch state {
+            case .completed(let asset):
                 currentSources.append(asset)
                 refreshSelectedTarget()
                 urlInput = ""
+                toasts.success("Imported", asset.displayName)
+            case .failed(let msg):
+                toasts.error("URL import failed", msg)
+            default:
+                break
             }
         }
     }
@@ -298,9 +327,13 @@ public final class AppState: ObservableObject {
     // MARK: - Settings
 
     public func updateSettings(_ mutate: @escaping @Sendable (inout MorphixSettings) -> Void) async {
+        let prev = self.settings
         let next = await settingsStore.update(mutate)
         self.settings = next
         self.destinationDirectory = next.defaultDestinationDirectory
+        if next.maxConcurrentJobs != prev.maxConcurrentJobs {
+            await queue.setMaxConcurrent(next.maxConcurrentJobs)
+        }
     }
 
     // MARK: - History

@@ -16,12 +16,22 @@ public actor JobQueue {
     private var cancellationTokens: [String: Task<Void, Never>] = [:]
     private var continuations: [UUID: AsyncStream<QueueEvent>.Continuation] = [:]
 
-    public let maxConcurrent: Int
+    private var _maxConcurrent: Int
     private let runner: JobRunner
 
+    public var maxConcurrent: Int { _maxConcurrent }
+
     public init(maxConcurrent: Int = 2, runner: @escaping JobRunner) {
-        self.maxConcurrent = max(1, maxConcurrent)
+        self._maxConcurrent = max(1, maxConcurrent)
         self.runner = runner
+    }
+
+    /// Live-adjusts queue parallelism. If increased, queued jobs begin
+    /// immediately; if decreased, in-flight jobs finish naturally and no
+    /// new jobs start until the running count drops to the new limit.
+    public func setMaxConcurrent(_ n: Int) {
+        _maxConcurrent = max(1, n)
+        schedule()
     }
 
     // MARK: - Subscriptions
@@ -117,7 +127,7 @@ public actor JobQueue {
     // MARK: - Scheduling
 
     private func schedule() {
-        while running.count < maxConcurrent, let next = nextQueuedID() {
+        while running.count < _maxConcurrent, let next = nextQueuedID() {
             start(id: next)
         }
     }

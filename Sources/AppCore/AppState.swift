@@ -182,18 +182,41 @@ public final class AppState: ObservableObject {
     // MARK: - File ingestion
 
     public func addFiles(_ urls: [URL]) {
-        var added = false
+        var added = 0
         for url in urls {
             if let asset = inspector.makeSourceAsset(from: url) {
                 if !currentSources.contains(where: { $0.localURL == url }) {
                     currentSources.append(asset)
-                    added = true
+                    added += 1
                 }
             }
         }
-        if added {
+        if added > 0 {
             refreshSelectedTarget()
-            if tab == .home {} // stay on home; composer is inline
+            if tab != .home { tab = .home }
+        }
+    }
+
+    /// Walks a chosen folder and adds every recognized file as a source.
+    /// Shallow by default; hidden files are skipped.
+    public func addFolder(_ folderURL: URL) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else {
+            toasts.error("Couldn't read folder", folderURL.lastPathComponent)
+            return
+        }
+        let fileURLs = items.filter { url in
+            (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        addFiles(fileURLs)
+        if fileURLs.isEmpty {
+            toasts.warning("Empty folder", folderURL.lastPathComponent)
+        } else {
+            toasts.info("Added \(fileURLs.count) file\(fileURLs.count == 1 ? "" : "s")", folderURL.lastPathComponent)
         }
     }
 
@@ -298,6 +321,33 @@ public final class AppState: ObservableObject {
     public func retry(id: String) async { await queue.retry(id: id) }
     public func remove(id: String) async { await queue.remove(id: id) }
     public func clearCompleted() async { await queue.clearCompleted() }
+
+    // MARK: - Queue command-menu helpers
+
+    /// True when there is at least one failed or cancelled job that can be retried.
+    public var canRetryAny: Bool {
+        queueRecords.contains { r in
+            if case .failed = r.state { return true }
+            if case .cancelled = r.state { return true }
+            return false
+        }
+    }
+
+    /// True when at least one terminal (completed/failed/cancelled) job is in the queue.
+    public var hasFinishedJobs: Bool {
+        queueRecords.contains { $0.isTerminal }
+    }
+
+    /// Retries the most recent retryable job. Used by the Convert menu command.
+    public func retrySelected() async {
+        if let id = queueRecords.first(where: { r in
+            if case .failed = r.state { return true }
+            if case .cancelled = r.state { return true }
+            return false
+        })?.id {
+            await retry(id: id)
+        }
+    }
 
     // MARK: - Presets
 

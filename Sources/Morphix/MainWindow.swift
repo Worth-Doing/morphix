@@ -7,8 +7,8 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(tab: $state.tab)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
+            Sidebar()
+                .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
         } detail: {
             Group {
                 switch state.tab {
@@ -59,26 +59,114 @@ private struct ToastOverlay: View {
 }
 
 struct Sidebar: View {
-    @Binding var tab: AppTab
+    @EnvironmentObject private var state: AppState
 
     var body: some View {
-        List(selection: $tab) {
+        List(selection: $state.tab) {
             Section {
                 ForEach(AppTab.allCases) { t in
-                    Label(t.title, systemImage: t.symbol)
-                        .tag(t)
+                    SidebarRow(
+                        tab: t,
+                        isSelected: state.tab == t,
+                        badge: badge(for: t)
+                    )
+                    .tag(t)
                 }
             } header: {
-                HStack(spacing: Spacing.s) {
-                    Image(systemName: "wand.and.stars.inverse")
-                        .foregroundStyle(Color.accentColor)
-                    Text("Morphix")
-                        .font(Typography.title2)
-                }
-                .padding(.vertical, Spacing.s)
-                .textCase(nil)
+                brandHeader
+            }
+
+            Section("Shortcuts") {
+                ShortcutRow(label: "Open files", keys: ["⌘", "O"])
+                ShortcutRow(label: "Open folder", keys: ["⌘", "⇧", "O"])
+                ShortcutRow(label: "Start conversion", keys: ["⌘", "↩"])
+                ShortcutRow(label: "Retry failed job", keys: ["⌘", "R"])
+                ShortcutRow(label: "Clear sources", keys: ["⌘", "⇧", "⌫"])
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private func badge(for tab: AppTab) -> String? {
+        switch tab {
+        case .queue:
+            let active = state.queueRecords.filter { !$0.isTerminal }.count
+            return active > 0 ? "\(active)" : nil
+        case .history:
+            return state.historyItems.isEmpty ? nil : "\(state.historyItems.count)"
+        case .presets:
+            return state.presetList.isEmpty ? nil : "\(state.presetList.count)"
+        default:
+            return nil
+        }
+    }
+
+    private var brandHeader: some View {
+        HStack(spacing: Spacing.s) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.accentColor.opacity(0.75)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Image(systemName: "wand.and.stars.inverse")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 28, height: 28)
+            .elevation(.low)
+
+            Text("Morphix")
+                .font(Typography.title2)
+                .foregroundStyle(.primary)
+        }
+        .padding(.vertical, Spacing.s)
+        .textCase(nil)
+    }
+}
+
+private struct SidebarRow: View {
+    let tab: AppTab
+    let isSelected: Bool
+    let badge: String?
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: tab.symbol)
+                .frame(width: 18)
+            Text(tab.title)
+            Spacer(minLength: 0)
+            if let badge {
+                Text(badge)
+                    .font(Typography.captionStrong)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule().fill(Palette.panelElevated)
+                    )
+            }
+        }
+    }
+}
+
+private struct ShortcutRow: View {
+    let label: String
+    let keys: [String]
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Text(label)
+                .font(Typography.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: Spacing.s)
+            KeyCap(keys.first ?? "")
+            ForEach(keys.dropFirst(), id: \.self) { key in
+                KeyCap(key)
+            }
+        }
     }
 }

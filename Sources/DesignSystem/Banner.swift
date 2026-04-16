@@ -102,8 +102,14 @@ public struct Callout: View {
     private let kind: Kind
     private let text: String
 
-    public init(_ kind: Kind = .tip, _ text: String) {
+    public init(_ kind: Kind, _ text: String) {
         self.kind = kind
+        self.text = text
+    }
+
+    /// Convenience for the common `.tip` case: `Callout("hint")`.
+    public init(_ text: String) {
+        self.kind = .tip
         self.text = text
     }
 

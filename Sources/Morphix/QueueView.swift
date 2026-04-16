@@ -11,20 +11,27 @@ struct QueueView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.xl) {
-                SectionHeader("Queue", subtitle: "\(state.queueRecords.count) job\(state.queueRecords.count == 1 ? "" : "s")") {
-                    Button {
-                        Task { await state.clearCompleted() }
-                    } label: {
-                        Label("Clear finished", systemImage: "trash")
+                SectionHeader("Queue", subtitle: queueSubtitle) {
+                    HStack(spacing: Spacing.s) {
+                        if state.queueRecords.contains(where: { !$0.isTerminal }) {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Button {
+                            Task { await state.clearCompleted() }
+                        } label: {
+                            Label("Clear finished", systemImage: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!state.hasFinishedJobs)
                     }
-                    .buttonStyle(.bordered)
                 }
 
                 if state.queueRecords.isEmpty {
                     EmptyState(
                         symbol: "tray",
                         title: "No jobs yet",
-                        message: "Start a conversion from the Convert tab to populate the queue."
+                        message: "Start a conversion from the Convert tab. Running jobs show live progress; finished ones land here until you clear them."
                     )
                 } else {
                     VStack(spacing: Spacing.m) {
@@ -35,32 +42,62 @@ struct QueueView: View {
                 }
             }
             .padding(Spacing.xxl)
-            .frame(maxWidth: 960, alignment: .leading)
+            .frame(maxWidth: 980, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
         }
+    }
+
+    private var queueSubtitle: String {
+        let running = state.queueRecords.filter {
+            if case .running = $0.state { return true }
+            return false
+        }.count
+        let queued = state.queueRecords.filter {
+            if case .queued = $0.state { return true }
+            return false
+        }.count
+        let total = state.queueRecords.count
+        if running > 0 { return "\(running) running · \(queued) queued · \(total) total" }
+        return "\(total) job\(total == 1 ? "" : "s")"
     }
 }
 
 private struct JobRow: View {
     @EnvironmentObject private var state: AppState
     let record: JobRecord
+    @State private var logExpanded = false
 
     var body: some View {
-        PanelCard(padding: Spacing.l, cornerRadius: Radius.medium) {
+        PanelCard(padding: Spacing.l, cornerRadius: Radius.medium, style: .card) {
             VStack(alignment: .leading, spacing: Spacing.s) {
                 HStack(spacing: Spacing.m) {
-                    Image(systemName: record.job.source.symbolName)
-                        .frame(width: 22)
-                        .foregroundStyle(Palette.familyTint(record.job.source.familyKey))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+                            .fill(Palette.familyTint(record.job.source.familyKey).opacity(0.15))
+                        Image(systemName: record.job.source.symbolName)
+                            .foregroundStyle(Palette.familyTint(record.job.source.familyKey))
+                    }
+                    .frame(width: 32, height: 32)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(record.job.source.displayName)
                             .font(Typography.bodyStrong)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("→ \(record.job.target.displayName)")
-                            .font(Typography.caption)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: Spacing.xs) {
+                            Text("→ \(record.job.target.displayName)")
+                                .font(Typography.caption)
+                                .foregroundStyle(.secondary)
+                            if let eta = etaText {
+                                Text("·")
+                                    .font(Typography.caption)
+                                    .foregroundStyle(.tertiary)
+                                Text(eta)
+                                    .font(Typography.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
                     }
 
                     Spacer()
@@ -69,10 +106,32 @@ private struct JobRow: View {
                 }
 
                 if case .failed(let err) = record.state {
-                    Text(err.message)
-                        .font(Typography.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(3)
+                    Banner(
+                        .error,
+                        title: "Conversion failed",
+                        message: err.message,
+                        action: (label: "Copy", handler: { copyToPasteboard(err.message) })
+                    )
+                }
+
+                if record.logLines.count > 0 {
+                    Button {
+                        withAnimation(Motion.gentle) { logExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: Spacing.xs) {
+                            Image(systemName: logExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("\(record.logLines.count) log line\(record.logLines.count == 1 ? "" : "s")")
+                                .font(Typography.caption)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+
+                    if logExpanded {
+                        logDrawer
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
 
                 HStack(spacing: Spacing.s) {
@@ -81,21 +140,53 @@ private struct JobRow: View {
                 }
             }
         }
+        .animation(Motion.snap, value: logExpanded)
+    }
+
+    private var logDrawer: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(record.logLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(Typography.mono)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(Spacing.s)
+        }
+        .frame(maxHeight: 180)
+        .surface(.chip, cornerRadius: Radius.small)
     }
 
     @ViewBuilder
     private var actionButtons: some View {
         switch record.state {
-        case .queued, .running:
+        case .queued:
             Button("Cancel") { Task { await state.cancel(id: record.id) } }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+        case .running:
+            Button("Cancel") { Task { await state.cancel(id: record.id) } }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .keyboardShortcut(".", modifiers: [.command])
+
         case .completed(let result):
             if let first = result.outputs.first {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([first])
                 } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
+                    Label("Reveal", systemImage: "folder")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    NSWorkspace.shared.open(first)
+                } label: {
+                    Label("Open", systemImage: "arrow.up.right.square")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -107,13 +198,14 @@ private struct JobRow: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+
         case .failed, .cancelled:
             Button {
                 Task { await state.retry(id: record.id) }
             } label: {
                 Label("Retry", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             .controlSize(.small)
 
             Button {
@@ -126,13 +218,15 @@ private struct JobRow: View {
         }
     }
 
+    // MARK: - formatters
+
     private func statusPillStatus(_ record: JobRecord) -> ProgressPill.Status {
         switch record.state {
-        case .queued:                return .queued
-        case .running(let p):        return .running(p)
-        case .completed:             return .completed
-        case .failed:                return .failed
-        case .cancelled:             return .cancelled
+        case .queued:           return .queued
+        case .running(let p):   return .running(p)
+        case .completed:        return .completed
+        case .failed:           return .failed
+        case .cancelled:        return .cancelled
         }
     }
 
@@ -146,5 +240,26 @@ private struct JobRow: View {
         default:
             return nil
         }
+    }
+
+    /// Rough linear extrapolation of remaining time based on progress-to-elapsed.
+    private var etaText: String? {
+        guard case .running(let progress) = record.state,
+              progress > 0.01,
+              let elapsed = record.elapsed,
+              elapsed > 0.5 else { return nil }
+        let total = elapsed / progress
+        let remaining = max(0, total - elapsed)
+        if remaining < 1 { return "< 1s left" }
+        if remaining < 60 { return String(format: "%.0fs left", remaining) }
+        let minutes = remaining / 60
+        if minutes < 60 { return String(format: "%.1fm left", minutes) }
+        return String(format: "%.1fh left", minutes / 60)
+    }
+
+    private func copyToPasteboard(_ str: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(str, forType: .string)
+        state.toasts.info("Copied to clipboard")
     }
 }
